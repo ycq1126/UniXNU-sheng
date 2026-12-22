@@ -88,6 +88,24 @@ jobs:
             chmod +x "$BIN/ipsw"
           fi
 
+          # Direct prebuilt universal glslang release tarball (no Homebrew bottle on Intel).
+          if ! command -v glslangValidator >/dev/null; then
+            GURL="https://github.com/KhronosGroup/glslang/releases/download/16.7.0/glslang-16.7.0-macos-universal-release.tar.gz"
+            echo "Downloading $GURL"
+            mkdir -p /tmp/glslang
+            curl -fsSL "$GURL" -o /tmp/glslang.tar.gz
+            tar -xzf /tmp/glslang.tar.gz -C /tmp/glslang
+            GVAL=$(find /tmp/glslang -type f -name glslangValidator | head -n 1)
+            [ -n "$GVAL" ] || { find /tmp/glslang -maxdepth 4; exit 1; }
+            cp "$GVAL" "$BIN/glslangValidator"
+            chmod +x "$BIN/glslangValidator"
+            GLSL=$(find /tmp/glslang -type f -name glslang | head -n 1 || true)
+            if [ -n "$GLSL" ]; then
+              cp "$GLSL" "$BIN/glslang"
+              chmod +x "$BIN/glslang"
+            fi
+          fi
+
           # Prebuilt rustup via official script (zero Homebrew llvm/z3 compile).
           if ! command -v rustup >/dev/null; then
             curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none
@@ -97,10 +115,9 @@ jobs:
           rustup default "$RUST_CHANNEL"
           rustup target add aarch64-apple-darwin || true
 
-          # Install Mesa/Turnip/NativeMetal build tools from bottles only (never build from source).
-          for pkg in bison glslang pkgconf cmake ninja zstd unifdef; do
+          # Install remaining Mesa/Turnip/NativeMetal build tools from bottles only (never build from source).
+          for pkg in bison pkgconf cmake ninja zstd unifdef; do
             case "$pkg" in
-              glslang) cmd="glslangValidator" ;;
               pkgconf) cmd="pkg-config" ;;
               *)       cmd="$pkg" ;;
             esac
@@ -124,6 +141,7 @@ jobs:
             echo -n "$t: "; command -v "$t"
           done
           bison --version | head -n 1
+          glslangValidator --version | head -n 1
           for t in cmake ninja zstd pkg-config unifdef; do
             echo -n "$t: "; command -v "$t" || echo "not installed (optional)"
           done
