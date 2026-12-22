@@ -27,7 +27,7 @@ permissions:
 jobs:
   runtime:
     runs-on: ${{ inputs.runner }}
-    timeout-minutes: 120
+    timeout-minutes: 90
     env:
       HOMEBREW_NO_AUTO_UPDATE: 1
       UNIXNU_PAGE_SIZE: "16384"
@@ -66,14 +66,35 @@ jobs:
 
       - name: tools
         run: |
-          brew install dtc cmake ninja pkgconf rustup blacktop/tap/ipsw zstd openssl@3 glslang
+          set -euo pipefail
+          # Only install missing tools; avoid Homebrew rustup (which builds llvm + z3 from source on Intel).
+          pkgs=()
+          command -v dtc >/dev/null || pkgs+=(dtc)
+          command -v cmake >/dev/null || pkgs+=(cmake)
+          command -v ninja >/dev/null || pkgs+=(ninja)
+          command -v pkg-config >/dev/null || pkgs+=(pkgconf)
+          command -v zstd >/dev/null || pkgs+=(zstd)
+          command -v glslangValidator >/dev/null || pkgs+=(glslang)
+          if [ ${#pkgs[@]} -gt 0 ]; then
+            HOMEBREW_NO_INSTALL_CLEANUP=1 brew install "${pkgs[@]}"
+          fi
+          if ! command -v ipsw >/dev/null; then
+            HOMEBREW_NO_INSTALL_CLEANUP=1 brew install --cask blacktop/tap/ipsw || HOMEBREW_NO_INSTALL_CLEANUP=1 brew install blacktop/tap/ipsw
+          fi
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none
+          fi
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.cargo/bin:$PATH"
           echo "NATIVE_METAL_DIR=$(pwd)/NativeMetal" >> "$GITHUB_ENV"
           echo "UNIXNU_NATIVEMETAL_DIR=$(pwd)/NativeMetal" >> "$GITHUB_ENV"
           RUST_CHANNEL=$(python3 -c "import tomllib, pathlib; p=pathlib.Path('NativeMetal/rust-toolchain.toml'); print(tomllib.loads(p.read_text()).get('toolchain',{}).get('channel','stable') if p.is_file() else 'stable')")
           rustup toolchain install "$RUST_CHANNEL" --profile minimal --component rust-src
           rustup default "$RUST_CHANNEL"
           rustup target add aarch64-apple-darwin || true
+          for t in dtc cmake ninja ipsw zstd rustc cargo; do
+            echo -n "$t: "; command -v "$t"
+          done
 
       - name: build runtime sidecars
         env:
