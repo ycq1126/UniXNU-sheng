@@ -122,6 +122,7 @@ jobs:
           import json, os, subprocess, sys, types
           from pathlib import Path
           sys.path.insert(0, str(Path('UniXNU/scripts').resolve()))
+          from unixnu import feeds, tree
           from unixnu.config import Context
           from unixnu.ipsw import Ipsw
           from unixnu.runtime import resolve_gpu_backend
@@ -143,6 +144,15 @@ jobs:
           ctx = Context(args)
           ctx.need_config()
           spec = ctx.board['payload']['runtime']
+
+          # Assemble ctx.tree BEFORE downloading the 10.88 GiB IPSW (fail fast!).
+          modules = feeds.resolve(ctx)
+          tree.assemble(ctx, modules)
+          ctx.modules = modules
+          tool = ctx.tree / spec['tool']
+          assert tool.is_file(), f'missing runtime tool in assembled tree: {tool}'
+          print(f'assembled tree OK: {ctx.tree} (tool: {tool})', flush=True)
+
           seed = out / 'data.dbr'
           source = Ipsw(ctx)
           if not skip_seed:
@@ -177,7 +187,7 @@ jobs:
           req_path = out / 'request.json'
           req_path.write_text(json.dumps(req, indent=2) + '\n')
           env = dict(os.environ, UNIXNU_DEVICE=str(ctx.device), UNIXNU_PAGE_SIZE='16384')
-          subprocess.run([sys.executable, str(ctx.tree / spec['tool']), '--request', str(req_path)],
+          subprocess.run([sys.executable, str(tool), '--request', str(req_path)],
                          cwd=ctx.tree, env=env, check=True)
           if skip_seed:
               seed.unlink(missing_ok=True)
