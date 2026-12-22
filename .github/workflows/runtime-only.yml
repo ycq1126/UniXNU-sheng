@@ -105,7 +105,7 @@ jobs:
             curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none
           fi
           RUST_CHANNEL=$(python3 -c "import tomllib, pathlib; p=pathlib.Path('NativeMetal/rust-toolchain.toml'); print(tomllib.loads(p.read_text()).get('toolchain',{}).get('channel','stable') if p.is_file() else 'stable')")
-          rustup toolchain install "$RUST_CHANNEL" --profile minimal --component rust-src llvm-tools
+          rustup toolchain install "$RUST_CHANNEL" --profile minimal --component rust-src --component llvm-tools
           rustup default "$RUST_CHANNEL"
           rustup target add aarch64-apple-darwin || true
 
