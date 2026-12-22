@@ -1,9 +1,5 @@
 name: runtime-only
 
-# Builds only the macOS-dependent runtime sidecars (NativeMetal gpuaddon, trustcache,
-# data.dbr, inputs.json, generated.json) so the Linux host can repack its local 16K image
-# without waiting for a full XNU/UEFI build.
-
 on:
   workflow_dispatch:
     inputs:
@@ -74,36 +70,26 @@ jobs:
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           echo "NATIVE_METAL_DIR=$(pwd)/NativeMetal" >> "$GITHUB_ENV"
           echo "UNIXNU_NATIVEMETAL_DIR=$(pwd)/NativeMetal" >> "$GITHUB_ENV"
-          RUST_CHANNEL="stable"
-          if [ -f "NativeMetal/rust-toolchain.toml" ]; then
-            PARSED=$(python3 - <<'PY2'
-          import tomllib
-          from pathlib import Path
-          tc = tomllib.loads(Path('NativeMetal/rust-toolchain.toml').read_text()).get('toolchain', {})
-          print(tc.get('channel', 'stable'))
-          PY2
-            )
-            [ -n "$PARSED" ] && RUST_CHANNEL="$PARSED"
-          fi
+          RUST_CHANNEL=$(python3 -c "import tomllib, pathlib; p=pathlib.Path('NativeMetal/rust-toolchain.toml'); print(tomllib.loads(p.read_text()).get('toolchain',{}).get('channel','stable') if p.is_file() else 'stable')")
           rustup toolchain install "$RUST_CHANNEL" --profile minimal --component rust-src
           rustup default "$RUST_CHANNEL"
           rustup target add aarch64-apple-darwin || true
 
       - name: build runtime sidecars
+        env:
+          SKIP_SEED: ${{ inputs.skip_data_seed }}
         run: |
           set -euo pipefail
           python3 UniXNU/unixnu defconfig sheng_macos_defconfig --device device --os macos-27.3-26C5035r
           OUT="UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/runtime"
           mkdir -p "$OUT"
-          SKIP_SEED="${{ inputs.skip_data_seed }}"
-          python3 - "$OUT" "$SKIP_SEED" <<'PY2'
-          import json, os, sys
+          cat > /tmp/run_runtime.py <<'PYEOF'
+          import json, os, subprocess, sys, types
           from pathlib import Path
           sys.path.insert(0, str(Path('UniXNU/scripts').resolve()))
           from unixnu.config import Context
           from unixnu.ipsw import Ipsw
           from unixnu.runtime import resolve_gpu_backend
-          import subprocess, types
 
           out = Path(sys.argv[1]).resolve()
           skip_seed = sys.argv[2] == 'true'
@@ -127,11 +113,10 @@ jobs:
               cmd = ['sudo', '-E', sys.executable, str(ctx.tree / spec['data_seed_tool']),
                      str(os_img), str(seed), '--gib', str(spec['data_gib']),
                      '--skip-setup', '--user-stdin', '--auto-login']
-              subprocess.run(cmd, cwd=ctx.tree, input=json.dumps({'name': 'unixnu', 'password': os.environ.get('UNIXNU_LAB_PASSWORD', 'password')}) + '
-', text=True, check=True)
+              pw = os.environ.get('UNIXNU_LAB_PASSWORD', 'password')
+              subprocess.run(cmd, cwd=ctx.tree, input=json.dumps({'name': 'unixnu', 'password': pw}) + '\n', text=True, check=True)
               subprocess.run(['sudo', 'chown', str(os.getuid()), str(seed)], check=True)
           else:
-              # Placeholder so build-boot-runtime.py only regenerates gpuaddon + trustcache
               seed.write_bytes(b'')
           req = dict(
               spec,
@@ -150,14 +135,14 @@ jobs:
               trust_modules=[str(source.extract(name)) for name in spec['trust_components']],
           )
           req_path = out / 'request.json'
-          req_path.write_text(json.dumps(req, indent=2) + '
-')
+          req_path.write_text(json.dumps(req, indent=2) + '\n')
           env = dict(os.environ, UNIXNU_DEVICE=str(ctx.device), UNIXNU_PAGE_SIZE='16384')
           subprocess.run([sys.executable, str(ctx.tree / spec['tool']), '--request', str(req_path)],
                          cwd=ctx.tree, env=env, check=True)
           if skip_seed:
               seed.unlink(missing_ok=True)
-          PY2
+          PYEOF
+          python3 /tmp/run_runtime.py "$OUT" "$SKIP_SEED"
           ls -lh "$OUT"
 
       - uses: actions/upload-artifact@v4
