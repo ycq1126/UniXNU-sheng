@@ -77,11 +77,11 @@ jobs:
           echo "NATIVE_METAL_DIR=$(pwd)/NativeMetal" >> "$GITHUB_ENV"
           echo "UNIXNU_NATIVEMETAL_DIR=$(pwd)/NativeMetal" >> "$GITHUB_ENV"
 
-          # Prebuilt ipsw binary from GitHub releases (zero Homebrew compile).
+          # Direct prebuilt ipsw release URL (avoids api.github.com 403 rate limit).
           if ! command -v ipsw >/dev/null; then
             ARCH=$(uname -m)
             ASSET_ARCH=$([ "$ARCH" = "arm64" ] && echo "arm64" || echo "x86_64")
-            URL=$(curl -fsSL https://api.github.com/repos/blacktop/ipsw/releases/latest | python3 -c "import json,sys; d=json.load(sys.stdin); print(next(a['browser_download_url'] for a in d['assets'] if a['name'].startswith('ipsw_') and 'macOS_${ASSET_ARCH}.tar.gz' in a['name'] and 'extras' not in a['name']))")
+            URL="https://github.com/blacktop/ipsw/releases/download/v3.1.763/ipsw_3.1.763_macOS_${ASSET_ARCH}.tar.gz"
             echo "Downloading $URL"
             curl -fsSL "$URL" -o /tmp/ipsw.tar.gz
             tar -xzf /tmp/ipsw.tar.gz -C "$BIN" ipsw
