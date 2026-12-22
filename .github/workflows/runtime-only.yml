@@ -130,6 +130,8 @@ jobs:
           skip_seed = sys.argv[2] == 'true'
           args = types.SimpleNamespace(
               device='device', os='macos-27.3-26C5035r', out=None, config=None, command='build',
+              build_config=None, target=None, kernel_arg=[], boot_menu_theme=None,
+              skip_preflight=False, dtb=None, fd=None, ramdisk=None, output=None, kernel=None,
               local=None, local_drivers=None, local_kits=None, local_patches=None,
               local_scripts=None, local_package=None, local_module=[],
               data_ramdisk=None, trust_cache=None, owner_trust_cache=None,
@@ -169,6 +171,9 @@ jobs:
               os_image=str(source.disk_image('OS')),
               trust_modules=[str(source.extract(name)) for name in spec['trust_components']],
           )
+          bluetooth = getattr(ctx, 'modules', {}).get(('driver', 'QcaBluetooth'))
+          if spec.get('bluetooth_tool') and bluetooth is not None and bluetooth.path is not None:
+              req['bluetooth_component'] = str(bluetooth.path.resolve())
           req_path = out / 'request.json'
           req_path.write_text(json.dumps(req, indent=2) + '\n')
           env = dict(os.environ, UNIXNU_DEVICE=str(ctx.device), UNIXNU_PAGE_SIZE='16384')
