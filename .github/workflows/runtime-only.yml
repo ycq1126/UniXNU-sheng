@@ -1,0 +1,170 @@
+name: runtime-only
+
+# Builds only the macOS-dependent runtime sidecars (NativeMetal gpuaddon, trustcache,
+# data.dbr, inputs.json, generated.json) so the Linux host can repack its local 16K image
+# without waiting for a full XNU/UEFI build.
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: "GitHub macOS runner label"
+        type: choice
+        options: ["macos-15-intel", "macos-15", "macos-26"]
+        default: "macos-15-intel"
+      unixnu_ref:
+        description: "UniXNU ref"
+        type: string
+        default: "main"
+      nativemetal_ref:
+        description: "NativeMetal ref"
+        type: string
+        default: "main"
+      skip_data_seed:
+        description: "Skip creating data.dbr and only build gpuaddon + trustcache"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  runtime:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 120
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      UNIXNU_PAGE_SIZE: "16384"
+      UNIXNU_GPU_BACKEND: "native"
+      UNIXNU_LAB_PASSWORD: "password"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: device
+          submodules: recursive
+      - uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU
+          ref: ${{ inputs.unixnu_ref }}
+          path: UniXNU
+          submodules: recursive
+      - uses: actions/checkout@v4
+        with:
+          repository: UniXNU/NativeMetal
+          ref: ${{ inputs.nativemetal_ref }}
+          path: NativeMetal
+
+      - name: select Xcode
+        run: |
+          XCODE_DEV=""
+          for cand in /Applications/Xcode_26.*.app /Applications/Xcode_16.*.app /Applications/Xcode.app; do
+            if [ -d "$cand/Contents/Developer" ]; then
+              XCODE_DEV="$cand/Contents/Developer"
+              break
+            fi
+          done
+          [ -n "$XCODE_DEV" ] || { echo "No usable Xcode installation found" >&2; exit 1; }
+          echo "DEVELOPER_DIR=$XCODE_DEV" >> "$GITHUB_ENV"
+          DEVELOPER_DIR="$XCODE_DEV" xcodebuild -version
+          DEVELOPER_DIR="$XCODE_DEV" xcrun --sdk macosx --show-sdk-version || true
+
+      - name: tools
+        run: |
+          brew install dtc cmake ninja pkgconf rustup blacktop/tap/ipsw zstd openssl@3 glslang
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          echo "NATIVE_METAL_DIR=$(pwd)/NativeMetal" >> "$GITHUB_ENV"
+          echo "UNIXNU_NATIVEMETAL_DIR=$(pwd)/NativeMetal" >> "$GITHUB_ENV"
+          RUST_CHANNEL="stable"
+          if [ -f "NativeMetal/rust-toolchain.toml" ]; then
+            PARSED=$(python3 - <<'PY2'
+          import tomllib
+          from pathlib import Path
+          tc = tomllib.loads(Path('NativeMetal/rust-toolchain.toml').read_text()).get('toolchain', {})
+          print(tc.get('channel', 'stable'))
+          PY2
+            )
+            [ -n "$PARSED" ] && RUST_CHANNEL="$PARSED"
+          fi
+          rustup toolchain install "$RUST_CHANNEL" --profile minimal --component rust-src
+          rustup default "$RUST_CHANNEL"
+          rustup target add aarch64-apple-darwin || true
+
+      - name: build runtime sidecars
+        run: |
+          set -euo pipefail
+          python3 UniXNU/unixnu defconfig sheng_macos_defconfig --device device --os macos-27.3-26C5035r
+          OUT="UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/runtime"
+          mkdir -p "$OUT"
+          SKIP_SEED="${{ inputs.skip_data_seed }}"
+          python3 - "$OUT" "$SKIP_SEED" <<'PY2'
+          import json, os, sys
+          from pathlib import Path
+          sys.path.insert(0, str(Path('UniXNU/scripts').resolve()))
+          from unixnu.config import Context
+          from unixnu.ipsw import Ipsw
+          from unixnu.runtime import resolve_gpu_backend
+          import subprocess, types
+
+          out = Path(sys.argv[1]).resolve()
+          skip_seed = sys.argv[2] == 'true'
+          args = types.SimpleNamespace(
+              device='device', os='macos-27.3-26C5035r', out=None,
+              local=None, local_drivers=None, local_kits=None, local_patches=None,
+              local_scripts=None, local_package=None, local_module=[],
+              data_ramdisk=None, trust_cache=None, owner_trust_cache=None,
+              gpu_addon=None, gpu_backend='native', init_data=(not skip_seed),
+              ipsw=None, uefi=None, clang_bin=None, edk2=None,
+              kernel_sdk=None, kernel_tools=None, kernelcache=None,
+              unique_chip_id=None, skip_setup=False, jobs=os.cpu_count() or 4,
+          )
+          ctx = Context.load(args)
+          ctx.need_config()
+          spec = ctx.board['payload']['runtime']
+          seed = out / 'data.dbr'
+          source = Ipsw(ctx)
+          if not skip_seed:
+              os_img = source.disk_image('OS')
+              cmd = ['sudo', '-E', sys.executable, str(ctx.tree / spec['data_seed_tool']),
+                     str(os_img), str(seed), '--gib', str(spec['data_gib']),
+                     '--skip-setup', '--user-stdin', '--auto-login']
+              subprocess.run(cmd, cwd=ctx.tree, input=json.dumps({'name': 'unixnu', 'password': os.environ.get('UNIXNU_LAB_PASSWORD', 'password')}) + '
+', text=True, check=True)
+              subprocess.run(['sudo', 'chown', str(os.getuid()), str(seed)], check=True)
+          else:
+              # Placeholder so build-boot-runtime.py only regenerates gpuaddon + trustcache
+              seed.write_bytes(b'')
+          req = dict(
+              spec,
+              tree=str(ctx.tree),
+              device=str(ctx.device),
+              output=str(out),
+              data_ramdisk=str(seed),
+              init_data=(not skip_seed),
+              gpu_addon_enabled=True,
+              gpu_backend=resolve_gpu_backend(args, spec),
+              page_size=16384,
+              apple_auth_compat=bool(spec.get('apple_auth_compat', spec.get('target') != 'macos27')),
+              gpu_addon=None,
+              trust_cache=None,
+              os_image=str(source.disk_image('OS')),
+              trust_modules=[str(source.extract(name)) for name in spec['trust_components']],
+          )
+          req_path = out / 'request.json'
+          req_path.write_text(json.dumps(req, indent=2) + '
+')
+          env = dict(os.environ, UNIXNU_DEVICE=str(ctx.device), UNIXNU_PAGE_SIZE='16384')
+          subprocess.run([sys.executable, str(ctx.tree / spec['tool']), '--request', str(req_path)],
+                         cwd=ctx.tree, env=env, check=True)
+          if skip_seed:
+              seed.unlink(missing_ok=True)
+          PY2
+          ls -lh "$OUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: runtime-macos-16k
+          retention-days: 3
+          if-no-files-found: error
+          path: |
+            UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/runtime/*
+            !UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/runtime/work/**
