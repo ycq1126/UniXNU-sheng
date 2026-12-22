@@ -129,7 +129,7 @@ jobs:
           out = Path(sys.argv[1]).resolve()
           skip_seed = sys.argv[2] == 'true'
           args = types.SimpleNamespace(
-              device='device', os='macos-27.3-26C5035r', out=None,
+              device='device', os='macos-27.3-26C5035r', out=None, config=None, command='build',
               local=None, local_drivers=None, local_kits=None, local_patches=None,
               local_scripts=None, local_package=None, local_module=[],
               data_ramdisk=None, trust_cache=None, owner_trust_cache=None,
@@ -138,7 +138,7 @@ jobs:
               kernel_sdk=None, kernel_tools=None, kernelcache=None,
               unique_chip_id=None, skip_setup=False, jobs=os.cpu_count() or 4,
           )
-          ctx = Context.load(args)
+          ctx = Context(args)
           ctx.need_config()
           spec = ctx.board['payload']['runtime']
           seed = out / 'data.dbr'
