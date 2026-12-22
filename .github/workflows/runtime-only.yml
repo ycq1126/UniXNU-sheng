@@ -97,16 +97,34 @@ jobs:
           rustup default "$RUST_CHANNEL"
           rustup target add aarch64-apple-darwin || true
 
-          # Only install missing small tools with --force-bottle (never build from source).
-          for pkg in cmake ninja zstd; do
-            if ! command -v "$pkg" >/dev/null; then
+          # Install Mesa/Turnip/NativeMetal build tools from bottles only (never build from source).
+          for pkg in bison glslang pkgconf cmake ninja zstd unifdef; do
+            case "$pkg" in
+              glslang) cmd="glslangValidator" ;;
+              pkgconf) cmd="pkg-config" ;;
+              *)       cmd="$pkg" ;;
+            esac
+            if [ "$pkg" = "bison" ]; then
+              if [ ! -x /usr/local/opt/bison/bin/bison ] && [ ! -x /opt/homebrew/opt/bison/bin/bison ]; then
+                brew install --force-bottle bison
+              fi
+            elif ! command -v "$cmd" >/dev/null; then
               brew install --force-bottle "$pkg" || true
             fi
           done
-          for t in ipsw rustc cargo aea; do
+          for d in /usr/local/opt/bison/bin /opt/homebrew/opt/bison/bin; do
+            if [ -d "$d" ]; then
+              export PATH="$d:$PATH"
+              echo "$d" >> "$GITHUB_PATH"
+            fi
+          done
+
+          # Fail fast if any required tool is missing.
+          for t in ipsw rustc cargo aea bison glslangValidator; do
             echo -n "$t: "; command -v "$t"
           done
-          for t in cmake ninja zstd; do
+          bison --version | head -n 1
+          for t in cmake ninja zstd pkg-config unifdef; do
             echo -n "$t: "; command -v "$t" || echo "not installed (optional)"
           done
 
