@@ -95,15 +95,9 @@ jobs:
             mkdir -p /tmp/glslang
             curl -fsSL "$GURL" -o /tmp/glslang.tar.gz
             tar -xzf /tmp/glslang.tar.gz -C /tmp/glslang
-            GVAL=$(find /tmp/glslang -type f -name glslangValidator | head -n 1)
-            [ -n "$GVAL" ] || { find /tmp/glslang -maxdepth 4; exit 1; }
-            cp "$GVAL" "$BIN/glslangValidator"
-            chmod +x "$BIN/glslangValidator"
-            GLSL=$(find /tmp/glslang -type f -name glslang | head -n 1 || true)
-            if [ -n "$GLSL" ]; then
-              cp "$GLSL" "$BIN/glslang"
-              chmod +x "$BIN/glslang"
-            fi
+            cp /tmp/glslang/bin/glslang "$BIN/glslang"
+            chmod +x "$BIN/glslang"
+            ln -sf glslang "$BIN/glslangValidator"
           fi
 
           # Prebuilt rustup via official script (zero Homebrew llvm/z3 compile).
