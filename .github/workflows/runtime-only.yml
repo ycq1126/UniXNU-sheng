@@ -223,6 +223,9 @@ jobs:
           bluetooth = getattr(ctx, 'modules', {}).get(('driver', 'QcaBluetooth'))
           if spec.get('bluetooth_tool') and bluetooth is not None and bluetooth.path is not None:
               req['bluetooth_component'] = str(bluetooth.path.resolve())
+          # Skip wifi_tool (needs Ath12kWifi/deps/linux) and firmware_tools (needs proprietary local VPU firmware).
+          req.pop('wifi_tool', None)
+          req.pop('firmware_tools', None)
           req_path = out / 'request.json'
           req_path.write_text(json.dumps(req, indent=2) + '\n')
           env = dict(os.environ, UNIXNU_DEVICE=str(ctx.device), UNIXNU_PAGE_SIZE='16384')
