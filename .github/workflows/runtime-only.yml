@@ -1,0 +1,247 @@
+name: runtime-only
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: "GitHub macOS runner label"
+        type: choice
+        options: ["macos-15-intel", "macos-15", "macos-26"]
+        default: "macos-15-intel"
+      unixnu_ref:
+        description: "UniXNU ref"
+        type: string
+        default: "main"
+      nativemetal_ref:
+        description: "NativeMetal ref"
+        type: string
+        default: "main"
+      skip_data_seed:
+        description: "Skip creating data.dbr and only build gpuaddon + trustcache"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  runtime:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 60
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALL_CLEANUP: 1
+      UNIXNU_PAGE_SIZE: "16384"
+      UNIXNU_GPU_BACKEND: "native"
+      UNIXNU_LAB_PASSWORD: "password"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: device
+          submodules: recursive
+      - uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU
+          ref: ${{ inputs.unixnu_ref }}
+          path: UniXNU
+          submodules: recursive
+      - uses: actions/checkout@v4
+        with:
+          repository: UniXNU/NativeMetal
+          ref: ${{ inputs.nativemetal_ref }}
+          path: NativeMetal
+
+      - name: select Xcode
+        run: |
+          XCODE_DEV=""
+          for cand in /Applications/Xcode_26.*.app /Applications/Xcode_16.*.app /Applications/Xcode.app; do
+            if [ -d "$cand/Contents/Developer" ]; then
+              XCODE_DEV="$cand/Contents/Developer"
+              break
+            fi
+          done
+          [ -n "$XCODE_DEV" ] || { echo "No usable Xcode installation found" >&2; exit 1; }
+          echo "DEVELOPER_DIR=$XCODE_DEV" >> "$GITHUB_ENV"
+          DEVELOPER_DIR="$XCODE_DEV" xcodebuild -version
+          DEVELOPER_DIR="$XCODE_DEV" xcrun --sdk macosx --show-sdk-version || true
+
+      - name: tools (prebuilt only, fail fast)
+        timeout-minutes: 8
+        run: |
+          set -euo pipefail
+          BIN="$HOME/.local/bin"
+          mkdir -p "$BIN"
+          export PATH="$HOME/.cargo/bin:$BIN:$PATH"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          echo "$BIN" >> "$GITHUB_PATH"
+          echo "NATIVE_METAL_DIR=$(pwd)/NativeMetal" >> "$GITHUB_ENV"
+          echo "UNIXNU_NATIVEMETAL_DIR=$(pwd)/NativeMetal" >> "$GITHUB_ENV"
+
+          # Direct prebuilt ipsw release URL (avoids api.github.com 403 rate limit).
+          if ! command -v ipsw >/dev/null; then
+            ARCH=$(uname -m)
+            ASSET_ARCH=$([ "$ARCH" = "arm64" ] && echo "arm64" || echo "x86_64")
+            URL="https://github.com/blacktop/ipsw/releases/download/v3.1.763/ipsw_3.1.763_macOS_${ASSET_ARCH}.tar.gz"
+            echo "Downloading $URL"
+            curl -fsSL "$URL" -o /tmp/ipsw.tar.gz
+            tar -xzf /tmp/ipsw.tar.gz -C "$BIN" ipsw
+            chmod +x "$BIN/ipsw"
+          fi
+
+          # Direct prebuilt universal glslang release tarball (no Homebrew bottle on Intel).
+          if ! command -v glslangValidator >/dev/null; then
+            GURL="https://github.com/KhronosGroup/glslang/releases/download/16.7.0/glslang-16.7.0-macos-universal-release.tar.gz"
+            echo "Downloading $GURL"
+            mkdir -p /tmp/glslang
+            curl -fsSL "$GURL" -o /tmp/glslang.tar.gz
+            tar -xzf /tmp/glslang.tar.gz -C /tmp/glslang
+            cp /tmp/glslang/bin/glslang "$BIN/glslang"
+            chmod +x "$BIN/glslang"
+            ln -sf glslang "$BIN/glslangValidator"
+          fi
+
+          # Prebuilt rustup via official script (zero Homebrew llvm/z3 compile).
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none
+          fi
+          RUST_CHANNEL=$(python3 -c "import tomllib, pathlib; p=pathlib.Path('NativeMetal/rust-toolchain.toml'); print(tomllib.loads(p.read_text()).get('toolchain',{}).get('channel','stable') if p.is_file() else 'stable')")
+          rustup toolchain install "$RUST_CHANNEL" --profile minimal --component rust-src --component llvm-tools
+          rustup default "$RUST_CHANNEL"
+          rustup target add aarch64-apple-darwin || true
+
+          # Expose llvm-objcopy from rustup llvm-tools component (zero Homebrew llvm compile).
+          if ! command -v llvm-objcopy >/dev/null; then
+            RUST_SYSROOT=$(rustc --print sysroot)
+            OBJCOPY=$(find "$RUST_SYSROOT" -type f -name llvm-objcopy | head -n 1)
+            [ -n "$OBJCOPY" ] || { echo "llvm-objcopy not found in $RUST_SYSROOT" >&2; exit 1; }
+            ln -sf "$OBJCOPY" "$BIN/llvm-objcopy"
+          fi
+
+          # Install remaining Mesa/Turnip/NativeMetal build tools from bottles only (never build from source).
+          for pkg in bison pkgconf cmake ninja zstd unifdef; do
+            case "$pkg" in
+              pkgconf) cmd="pkg-config" ;;
+              *)       cmd="$pkg" ;;
+            esac
+            if [ "$pkg" = "bison" ]; then
+              if [ ! -x /usr/local/opt/bison/bin/bison ] && [ ! -x /opt/homebrew/opt/bison/bin/bison ]; then
+                brew install --force-bottle bison
+              fi
+            elif ! command -v "$cmd" >/dev/null; then
+              brew install --force-bottle "$pkg" || true
+            fi
+          done
+          for d in /usr/local/opt/bison/bin /opt/homebrew/opt/bison/bin; do
+            if [ -d "$d" ]; then
+              export PATH="$d:$PATH"
+              echo "$d" >> "$GITHUB_PATH"
+            fi
+          done
+
+          # Fail fast if any required tool is missing.
+          for t in ipsw rustc cargo aea bison glslangValidator llvm-objcopy; do
+            echo -n "$t: "; command -v "$t"
+          done
+          bison --version | head -n 1
+          glslangValidator --version | head -n 1
+          llvm-objcopy --version | head -n 1
+          for t in cmake ninja zstd pkg-config unifdef; do
+            echo -n "$t: "; command -v "$t" || echo "not installed (optional)"
+          done
+
+      - name: build runtime sidecars
+        env:
+          SKIP_SEED: ${{ inputs.skip_data_seed }}
+        run: |
+          set -euo pipefail
+          python3 UniXNU/unixnu defconfig sheng_macos_defconfig --device device --os macos-27.3-26C5035r
+          OUT="UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/runtime"
+          mkdir -p "$OUT"
+          cat > /tmp/run_runtime.py <<'PYEOF'
+          import json, os, subprocess, sys, types
+          from pathlib import Path
+          sys.path.insert(0, str(Path('UniXNU/scripts').resolve()))
+          from unixnu import feeds, tree
+          from unixnu.config import Context
+          from unixnu.ipsw import Ipsw
+          from unixnu.runtime import resolve_gpu_backend
+
+          out = Path(sys.argv[1]).resolve()
+          skip_seed = sys.argv[2] == 'true'
+          args = types.SimpleNamespace(
+              device='device', os='macos-27.3-26C5035r', out=None, config=None, command='build',
+              build_config=None, target=None, kernel_arg=[], boot_menu_theme=None,
+              skip_preflight=False, dtb=None, fd=None, ramdisk=None, output=None, kernel=None,
+              local=None, local_drivers=None, local_kits=None, local_patches=None,
+              local_scripts=None, local_package=None, local_module=[],
+              data_ramdisk=None, trust_cache=None, owner_trust_cache=None,
+              gpu_addon=None, gpu_backend='native', init_data=(not skip_seed),
+              ipsw=None, uefi=None, clang_bin=None, edk2=None,
+              kernel_sdk=None, kernel_tools=None, kernelcache=None,
+              unique_chip_id=None, skip_setup=False, jobs=os.cpu_count() or 4,
+          )
+          ctx = Context(args)
+          ctx.need_config()
+          spec = ctx.board['payload']['runtime']
+
+          # Assemble ctx.tree BEFORE downloading the 10.88 GiB IPSW (fail fast!).
+          modules = feeds.resolve(ctx)
+          tree.assemble(ctx, modules)
+          ctx.modules = modules
+          tool = ctx.tree / spec['tool']
+          assert tool.is_file(), f'missing runtime tool in assembled tree: {tool}'
+          print(f'assembled tree OK: {ctx.tree} (tool: {tool})', flush=True)
+
+          seed = out / 'data.dbr'
+          source = Ipsw(ctx)
+          if not skip_seed:
+              os_img = source.disk_image('OS')
+              cmd = ['sudo', '-E', sys.executable, str(ctx.tree / spec['data_seed_tool']),
+                     str(os_img), str(seed), '--gib', str(spec['data_gib']),
+                     '--skip-setup', '--user-stdin', '--auto-login']
+              pw = os.environ.get('UNIXNU_LAB_PASSWORD', 'password')
+              subprocess.run(cmd, cwd=ctx.tree, input=json.dumps({'name': 'unixnu', 'password': pw}) + '\n', text=True, check=True)
+              subprocess.run(['sudo', 'chown', str(os.getuid()), str(seed)], check=True)
+          else:
+              seed.write_bytes(b'')
+          req = dict(
+              spec,
+              tree=str(ctx.tree),
+              device=str(ctx.device),
+              output=str(out),
+              data_ramdisk=str(seed),
+              init_data=(not skip_seed),
+              gpu_addon_enabled=True,
+              gpu_backend=resolve_gpu_backend(args, spec),
+              page_size=16384,
+              apple_auth_compat=bool(spec.get('apple_auth_compat', spec.get('target') != 'macos27')),
+              gpu_addon=None,
+              trust_cache=None,
+              os_image=str(source.disk_image('OS')),
+              trust_modules=[str(source.extract(name)) for name in spec['trust_components']],
+          )
+          bluetooth = getattr(ctx, 'modules', {}).get(('driver', 'QcaBluetooth'))
+          if spec.get('bluetooth_tool') and bluetooth is not None and bluetooth.path is not None:
+              req['bluetooth_component'] = str(bluetooth.path.resolve())
+          # Skip wifi_tool (needs Ath12kWifi/deps/linux) and firmware_tools (needs proprietary local VPU firmware).
+          req.pop('wifi_tool', None)
+          req.pop('firmware_tools', None)
+          req_path = out / 'request.json'
+          req_path.write_text(json.dumps(req, indent=2) + '\n')
+          env = dict(os.environ, UNIXNU_DEVICE=str(ctx.device), UNIXNU_PAGE_SIZE='16384')
+          subprocess.run([sys.executable, str(tool), '--request', str(req_path)],
+                         cwd=ctx.tree, env=env, check=True)
+          if skip_seed:
+              seed.unlink(missing_ok=True)
+          PYEOF
+          python3 /tmp/run_runtime.py "$OUT" "$SKIP_SEED"
+          ls -lh "$OUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: runtime-macos-16k
+          retention-days: 3
+          if-no-files-found: error
+          path: |
+            UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/runtime/*
+            !UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/runtime/work/**
