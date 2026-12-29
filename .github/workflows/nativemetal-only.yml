@@ -1,6 +1,8 @@
 name: nativemetal-only
 
 on:
+  push:
+    branches: ["build-v1.1.0", "retry-nm-*"]
   workflow_dispatch:
     inputs:
       runner:
@@ -8,39 +10,37 @@ on:
         type: choice
         options: ["macos-15-intel", "macos-15", "macos-26"]
         default: "macos-15-intel"
-      unixnu_ref:
-        description: "UniXNU commit"
-        type: string
-        default: "45d3308c932cc32ee3b604900ed4e347a4ba59d1"
-      nativemetal_ref:
-        description: "NativeMetal commit"
-        type: string
-        default: "19d7e705ad716b3659908a7bc2eb7536de0b65e0"
 
 permissions:
   contents: read
 
 jobs:
   nativemetal:
-    runs-on: ${{ inputs.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ["macos-15-intel", "macos-15", "macos-26"]
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     env:
       HOMEBREW_NO_AUTO_UPDATE: 1
       HOMEBREW_NO_INSTALL_CLEANUP: 1
       UNIXNU_PAGE_SIZE: "16384"
       UNIXNU_GPU_BACKEND: "native"
+      UNIXNU_REF: "45d3308c932cc32ee3b604900ed4e347a4ba59d1"
+      NATIVEMETAL_REF: "19d7e705ad716b3659908a7bc2eb7536de0b65e0"
     steps:
       - uses: actions/checkout@v4
         with:
           repository: UniXNU/UniXNU
-          ref: ${{ inputs.unixnu_ref }}
+          ref: 45d3308c932cc32ee3b604900ed4e347a4ba59d1
           path: UniXNU
       - name: init Adreno740 submodule only
         run: git -C UniXNU submodule update --init --depth 1 drivers/Adreno740
       - uses: actions/checkout@v4
         with:
           repository: UniXNU/NativeMetal
-          ref: ${{ inputs.nativemetal_ref }}
+          ref: 19d7e705ad716b3659908a7bc2eb7536de0b65e0
           path: NativeMetal
       - name: select Xcode
         run: |
@@ -134,7 +134,7 @@ jobs:
           codesign --display --verbose=4 out/NativeAdrenoMetal.bundle > out/codesign.txt 2>&1
           cat out/codesign.txt
           cp out/NativeAdrenoMetal.bundle/Contents/Resources/gpu-build.json out/gpu-build.json
-          RUNNER_LABEL="${{ inputs.runner }}" UNIXNU_REF="${{ inputs.unixnu_ref }}" NM_REF="${{ inputs.nativemetal_ref }}" python3 - <<'PY'
+          RUNNER_LABEL="${{ matrix.runner }}" python3 - <<'PY'
           import hashlib, json, os, re
           from pathlib import Path
           exe = Path("out/NativeAdrenoMetal.bundle/Contents/MacOS/NativeAdrenoMetal")
@@ -145,7 +145,7 @@ jobs:
               "component": "NativeAdrenoMetal.bundle",
               "runner": os.environ["RUNNER_LABEL"],
               "unixnu_ref": os.environ["UNIXNU_REF"],
-              "nativemetal_ref": os.environ["NM_REF"],
+              "nativemetal_ref": os.environ["NATIVEMETAL_REF"],
               "cdhash": m.group(1).lower(),
               "exe_size": exe.stat().st_size,
               "exe_sha256": hashlib.sha256(exe.read_bytes()).hexdigest(),
@@ -157,7 +157,7 @@ jobs:
           ls -lh out/NativeAdrenoMetal.bundle.tar.gz out/gpu-build.json out/cdhashes.json
       - uses: actions/upload-artifact@v4
         with:
-          name: nativemetal-macos-16k-${{ inputs.runner }}
+          name: nativemetal-macos-16k-${{ matrix.runner }}
           retention-days: 3
           if-no-files-found: error
           path: |
