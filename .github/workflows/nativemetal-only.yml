@@ -35,8 +35,8 @@ jobs:
           repository: UniXNU/UniXNU
           ref: 45d3308c932cc32ee3b604900ed4e347a4ba59d1
           path: UniXNU
-      - name: init Adreno740 submodule only
-        run: git -C UniXNU submodule update --init --depth 1 drivers/Adreno740
+      - name: init Adreno740 and GopFramebuffer submodules
+        run: git -C UniXNU submodule update --init --depth 1 drivers/Adreno740 drivers/GopFramebuffer
       - uses: actions/checkout@v4
         with:
           repository: UniXNU/NativeMetal
